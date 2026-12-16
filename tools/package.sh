@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 lua5.1 tests/logic.lua
+lua5.1 tests/swaps.lua
 version=$(sed -n 's/^## Version: *//p' XiaoMount.toc | tr -d '\r')
 out="dist/XiaoMount-$version.zip"
 stage=$(mktemp -d)

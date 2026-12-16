@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.3
+
+- Two copies of the same item with different enchants (boots with Mithril Spurs, the same boots with Minor Speed) are told apart: the exact copy you wore goes back on after dismounting
+- Dismounting in mount speed gear you already wore before mounting swaps in another copy of that item without the mount speed, if you carry one; a run speed enchant is preferred
+
+## 2.1.2
+
+- Gear to put back is saved per character: logging out mounted on one character and into another no longer loses the first one's original gear
+- Restores wait until the character is fully loaded, instead of giving up on items the bags haven't reported yet
+
 ## 2.1.1
 
 - Longer underwater breath items (Gill's Gills: "Underwater Breath lasts 50% longer") count as breathing gear

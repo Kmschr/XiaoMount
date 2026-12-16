@@ -2,8 +2,9 @@
 ## Title: |cff33ffccXiao|cffffffffMount
 ## Author: Smallguy
 ## Notes: Swaps in mount speed gear while mounted and swim speed gear while swimming, then puts your gear back. /xm
-## Version: 2.1.1
+## Version: 2.1.3
 ## SavedVariables: XiaoMountDB
+## SavedVariablesPerCharacter: XiaoMountCharDB
 ## X-License: MIT
 ## X-Website: https://github.com/Kmschr/XiaoMount
 ## X-Category: Inventory

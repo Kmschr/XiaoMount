@@ -38,6 +38,23 @@ function XM.ParseLink(link)
   return tonumber(id), tonumber(enchant) or 0
 end
 
+-- Identity of one copy of an item: id, enchant, gems and random suffix. The fields after those
+-- (unique id, player level, ...) can change on the same copy.
+local IDENTITY_FIELDS = 7
+local function copyKey(link)
+  local fields = {}
+  for field in ((link or ""):match("item:([%-%d:]+)") or ""):gmatch("([^:]*):?") do
+    if #fields == IDENTITY_FIELDS then break end
+    fields[#fields + 1] = field == "" and "0" or field
+  end
+  while #fields < IDENTITY_FIELDS do fields[#fields + 1] = "0" end
+  return table.concat(fields, ":")
+end
+
+function XM.SameCopy(a, b)
+  return copyKey(a) == copyKey(b)
+end
+
 local function percent(line, what)
   return tonumber(line:match(what .. "[^%d%%]-(%d+)%%")) or tonumber(line:match("(%d+)%%%s*" .. what))
 end
@@ -49,8 +66,14 @@ local function stealth(line)
   return tonumber(line:match("stealth[^%d]-(%d+)")) or tonumber(line:match("(%d+)%s*stealth")) or 1
 end
 
+local ENCHANT_MINOR_SPEED = 911
+
+local function walkSpeed(line)
+  return line:find("run speed") or line:find("running speed") or line:find("movement speed") or line:find("minor speed")
+end
+
 -- Mount/swim/stealth scores from an item's tooltip lines: percent bonus, plus 1 swim point for
--- water breathing so a breathing helm still gets equipped.
+-- water breathing so a breathing helm still gets equipped. `walk` marks faster movement on foot.
 function XM.Score(lines, enchantID)
   local score, named = { mount = 0, swim = 0, stealth = 0 }, nil
   for i, text in ipairs(lines or {}) do
@@ -64,11 +87,13 @@ function XM.Score(lines, enchantID)
       if mount then score.mount = score.mount + mount * weight end
       if swim then score.swim = score.swim + swim * weight end
       score.stealth = score.stealth + (stealth(line) or 0) * weight
+      if walkSpeed(line) then score.walk = true end
       if line:find("water breath") or line:find("breathe underwater") then
         score.swim = score.swim + 1
       end
     end
   end
+  if enchantID == ENCHANT_MINOR_SPEED then score.walk = true end
   score.mount = math.max(score.mount, XM.ENCHANT_MOUNT[enchantID or 0] or 0, named or 0)
   return score
 end
@@ -146,13 +171,47 @@ function XM.Context(state)
   if state.swimming then return "swim" end
 end
 
+-- Copies to wear on foot: for each worn item with mount speed, another copy of the same item with
+-- less of it (Mithril Spurs boots next to the same boots with a run speed enchant). Prefers run
+-- speed, then any enchant. Returns { [slot] = item }.
+function XM.OnFoot(items)
+  local function rank(item)
+    local _, enchant = XM.ParseLink(item.link)
+    return item.score.walk and 2 or enchant > 0 and 1 or 0
+  end
+  local swaps = {}
+  for _, worn in ipairs(items) do
+    if worn.equippedIn and worn.score.mount > 0 then
+      local best
+      for _, item in ipairs(items) do
+        if item.id == worn.id and not item.equippedIn and item.score.mount < worn.score.mount
+            and (not best or rank(item) > rank(best)) then
+          best = item
+        end
+      end
+      swaps[worn.equippedIn] = best
+    end
+  end
+  return swaps
+end
+
 -- Restores still owed: { [slot] = link } for items that aren't back in their slot yet and that
--- the player still has (a sold or destroyed item is given up on)
-function XM.Unrestored(pending, wornID, count)
+-- the player still has (a sold or destroyed item is given up on). `owned` lists { link,
+-- equippedIn = slot? }. Another copy of the item only counts as back when the exact one is gone.
+function XM.Unrestored(pending, owned)
   local due = {}
   for slot, link in pairs(pending) do
     local id = XM.ParseLink(link)
-    if id and wornID(slot) ~= id and count(id) > 0 then due[slot] = link end
+    local back, exact, similar, similarWorn = false, false, false, false
+    for _, item in ipairs(owned) do
+      local inSlot = item.equippedIn == slot
+      if XM.SameCopy(item.link, link) then
+        if inSlot then back = true else exact = true end
+      elseif XM.ParseLink(item.link) == id then
+        if inSlot then similarWorn = true else similar = true end
+      end
+    end
+    if not back and (exact or (similar and not similarWorn)) then due[slot] = link end
   end
   return due
 end

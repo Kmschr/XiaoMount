@@ -103,14 +103,49 @@ test("exclusive gloves win unless the stacking items add up to more", function()
   eq(next(XM.Plan("mount", { outrider, carrot })), nil, "already worn")
 end)
 
+local SPURS, SPEED = "|Hitem:500:464::::::77:60|h[Boots]|h", "|Hitem:500:911::::::78:60|h[Boots]|h"
+
 test("restores stay owed until the item is back in its slot", function()
   local pending = { [13] = "item:100:0", [6] = "item:200:0", [8] = "item:300:0" }
-  local worn = { [13] = 100, [6] = 999, [8] = 999 }
-  local owned = { [100] = 1, [200] = 1, [300] = 0 }
-  local due = XM.Unrestored(pending, function(slot) return worn[slot] end, function(id) return owned[id] end)
+  local due = XM.Unrestored(pending, {
+    { link = "item:100:0", equippedIn = 13 }, { link = "item:999:0", equippedIn = 6 }, { link = "item:200:0" },
+  })
   eq(due[13], nil, "back in place")
   eq(due[6], "item:200:0", "swap refused, try again")
   eq(due[8], nil, "item gone")
+end)
+
+test("a copy with another enchant isn't the item that was owed", function()
+  local pending = { [8] = SPEED }
+  eq(XM.Unrestored(pending, { { link = SPURS, equippedIn = 8 }, { link = SPEED } })[8], SPEED)
+  eq(XM.Unrestored(pending, { { link = SPEED, equippedIn = 8 }, { link = SPURS } })[8], nil)
+  eq(XM.Unrestored(pending, { { link = SPURS, equippedIn = 8 } })[8], nil, "exact copy gone, similar one worn")
+  eq(XM.Unrestored(pending, { { link = SPURS } })[8], SPEED, "exact copy gone, similar one carried")
+end)
+
+test("copies are told apart by enchant and suffix, not by level or unique id", function()
+  eq(XM.SameCopy(SPURS, SPEED), false)
+  eq(XM.SameCopy(SPEED, "|Hitem:500:911::::::99:61|h[Boots]|h"), true)
+  eq(XM.SameCopy("item:500", "item:500:0:0:0:0:0:0"), true, "missing fields are zero")
+  eq(XM.SameCopy("item:500:0:0:0:0:0:-12", "item:500:0:0:0:0:0:-13"), false, "suffix")
+end)
+
+test("on foot, spurs give way to another copy of the boots", function()
+  local function boots(link, mount, walk, equippedIn)
+    return { link = link, id = 500, slots = { 8 }, score = { mount = mount, walk = walk }, equippedIn = equippedIn }
+  end
+  local worn, plain, speed = boots(SPURS, 4, nil, 8), boots("item:500:0", 0), boots(SPEED, 0, true)
+  eq(XM.OnFoot({ worn, plain, speed })[8], speed, "run speed first")
+  eq(XM.OnFoot({ worn, plain })[8], plain, "any copy without spurs")
+  eq(next(XM.OnFoot({ worn })), nil, "nothing else to wear")
+  eq(next(XM.OnFoot({ worn, boots(SPURS, 4) })), nil, "second pair of spurs")
+  eq(next(XM.OnFoot({ boots(SPEED, 0, true, 8), boots(SPURS, 4) })), nil, "already right")
+end)
+
+test("recognizes run speed", function()
+  eq(XM.Score({ "Boots", "Minor Speed Increase" }).walk, true)
+  eq(XM.Score({ "Boots" }, 911).walk, true, "by enchant")
+  eq(XM.Score({ "Boots", "Equip: Increases mount speed by 3%." }).walk, nil)
 end)
 
 print(passed .. " passed, " .. failed .. " failed")

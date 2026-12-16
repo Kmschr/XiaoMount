@@ -28,70 +28,108 @@ local function describe(link, data, equippedIn)
   }
 end
 
-local function inventory()
+-- Every worn and carried item: { link, equippedIn } or { link, bag, bagSlot }
+local function owned()
   local items = {}
   for slot = 1, 19 do
     local link = GetInventoryItemLink("player", slot)
-    if link then items[#items + 1] = describe(link, C_TooltipInfo.GetInventoryItem("player", slot), slot) end
+    if link then items[#items + 1] = { link = link, equippedIn = slot } end
   end
   for bag = 0, NUM_BAG_SLOTS do
     for slot = 1, C_Container.GetContainerNumSlots(bag) do
       local link = C_Container.GetContainerItemLink(bag, slot)
-      if link then items[#items + 1] = describe(link, C_TooltipInfo.GetBagItem(bag, slot)) end
+      if link then items[#items + 1] = { link = link, bag = bag, bagSlot = slot } end
     end
   end
   return items
 end
 
+local function inventory()
+  local items = {}
+  for i, item in ipairs(owned()) do
+    local data = item.equippedIn and C_TooltipInfo.GetInventoryItem("player", item.equippedIn)
+      or C_TooltipInfo.GetBagItem(item.bag, item.bagSlot)
+    items[i] = describe(item.link, data, item.equippedIn)
+  end
+  return items
+end
+
+-- Equipping by link can pick any copy of the item, so when copies differ (same boots, other
+-- enchant) the exact one is moved from its bag slot instead.
 local function equip(link, slot)
-  C_Item.EquipItemByName(link, slot)
+  local id, exact, differs = XM.ParseLink(link), nil, false
+  for _, item in ipairs(owned()) do
+    if XM.SameCopy(item.link, link) then
+      if item.bag then exact = exact or item end
+    elseif XM.ParseLink(item.link) == id then
+      differs = true
+    end
+  end
+  if not (exact and differs) then return C_Item.EquipItemByName(link, slot) end
+  local info = C_Container.GetContainerItemInfo(exact.bag, exact.bagSlot)
+  if info and info.isLocked then return end -- still moving; the retry gets it
+  C_Container.PickupContainerItem(exact.bag, exact.bagSlot)
+  if CursorHasItem() then EquipCursorItem(slot) end
 end
 
 -- Slots whose original item should go back, except slots the new set is about to fill. They
 -- stay pending until the item is seen back in place: the game silently refuses gear swaps in
 -- combat, and dismounting can race the combat flag.
 local function restore(keep)
-  for slot, link in pairs(XiaoMountDB.restore) do
+  for slot, link in pairs(XiaoMountCharDB.restore) do
     if not keep[slot] then
-      XiaoMountDB.pending[slot] = link
-      XiaoMountDB.restore[slot] = nil
+      XiaoMountCharDB.pending[slot] = link
+      XiaoMountCharDB.restore[slot] = nil
     end
   end
 end
 
 local function equipPlan(plan)
   for slot, item in pairs(plan) do
-    XiaoMountDB.restore[slot] = XiaoMountDB.restore[slot] or XiaoMountDB.pending[slot]
+    XiaoMountCharDB.restore[slot] = XiaoMountCharDB.restore[slot] or XiaoMountCharDB.pending[slot]
       or GetInventoryItemLink("player", slot)
-    XiaoMountDB.pending[slot] = nil
+    XiaoMountCharDB.pending[slot] = nil
     equip(item.link, slot)
   end
 end
 
+-- Mount speed boots worn since before mounting have no original to go back to; the copy meant
+-- for walking takes their place
+local function dressForWalking(items)
+  for slot, item in pairs(XM.OnFoot(items)) do
+    if not XiaoMountCharDB.restore[slot] and not XiaoMountCharDB.pending[slot] then
+      XiaoMountCharDB.pending[slot] = item.link
+    end
+  end
+end
+
 local function apply(context)
-  local plan = context and XM.Plan(context, inventory()) or {}
+  local dismounted = XiaoMountCharDB.active == "mount"
+  local items = (context or dismounted) and inventory() or {}
+  local plan = context and XM.Plan(context, items) or {}
   restore(plan)
+  if dismounted then dressForWalking(items) end
   equipPlan(plan)
-  XiaoMountDB.active = context
+  XiaoMountCharDB.active = context
 end
 
 local MAX_TRIES = 5
 local tries = {}
-local function wornID(slot) return GetInventoryItemID("player", slot) end
 
 -- Equips pending restores again; true when anything was (re)tried
 local function settlePending()
-  local due = XM.Unrestored(XiaoMountDB.pending, wornID, C_Item.GetItemCount)
-  for slot, link in pairs(XiaoMountDB.pending) do
+  if not next(XiaoMountCharDB.pending) then return false end
+  local due = XM.Unrestored(XiaoMountCharDB.pending, owned())
+  for slot, link in pairs(XiaoMountCharDB.pending) do
     tries[slot] = due[slot] and (tries[slot] or 0) + 1 or nil
     if not due[slot] or tries[slot] > MAX_TRIES then
       if due[slot] then print("couldn't put back " .. link) end
-      XiaoMountDB.pending[slot], tries[slot] = nil, nil
+      XiaoMountCharDB.pending[slot], tries[slot] = nil, nil
     else
       equip(link, slot)
     end
   end
-  return next(XiaoMountDB.pending) ~= nil
+  return next(XiaoMountCharDB.pending) ~= nil
 end
 
 -- cast info can be secret; an unreadable cast counts as casting
@@ -122,8 +160,8 @@ local function tick()
   local context = XiaoMountDB.enabled and wanted() or nil
   if context ~= seen then seen, seenSince = context, now end
   if now < settleUntil or blocked() then return end
-  if context ~= XiaoMountDB.active then
-    local delay = (XiaoMountDB.active == "swim" and not context) and DRY_DELAY or MOUNT_DELAY
+  if context ~= XiaoMountCharDB.active then
+    local delay = (XiaoMountCharDB.active == "swim" and not context) and DRY_DELAY or MOUNT_DELAY
     if now - seenSince < delay then return end
     apply(context)
     verify, settleUntil = true, now + SETTLE
@@ -165,15 +203,35 @@ SlashCmdList.XIAOMOUNT = function(msg)
   print((XiaoMountDB.enabled and "enabled" or "disabled") .. ". /xm on | off | scan | stealth")
 end
 
-local frame = CreateFrame("Frame")
-frame:RegisterEvent("ADDON_LOADED")
-frame:SetScript("OnEvent", function(self, _, name)
-  if name ~= "XiaoMount" then return end
-  self:UnregisterEvent("ADDON_LOADED")
+-- Gear state is per character: logging out mounted on one character must not let another
+-- character's login hand those items back (or give up on them because it doesn't own them).
+local function loadState()
   XiaoMountDB = XiaoMountDB or {}
   if XiaoMountDB.enabled == nil then XiaoMountDB.enabled = true end
   if XiaoMountDB.stealth == nil then XiaoMountDB.stealth = true end
-  XiaoMountDB.restore = XiaoMountDB.restore or {}
-  XiaoMountDB.pending = XiaoMountDB.pending or {}
-  C_Timer.NewTicker(TICK, tick)
+  if not XiaoMountCharDB then
+    -- 2.1.x kept it account-wide; the first character to log in takes it over
+    XiaoMountCharDB = { restore = XiaoMountDB.restore, pending = XiaoMountDB.pending, active = XiaoMountDB.active }
+    XiaoMountDB.restore, XiaoMountDB.pending, XiaoMountDB.active = nil, nil, nil
+  end
+  XiaoMountCharDB.restore = XiaoMountCharDB.restore or {}
+  XiaoMountCharDB.pending = XiaoMountCharDB.pending or {}
+end
+
+-- bags and worn items aren't readable yet when saved variables load: a restore judged then
+-- would count the item as gone and give it up
+local LOGIN_SETTLE = 2
+
+local frame = CreateFrame("Frame")
+frame:RegisterEvent("ADDON_LOADED")
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:SetScript("OnEvent", function(self, event, name)
+  if event == "ADDON_LOADED" then
+    if name ~= "XiaoMount" then return end
+    self:UnregisterEvent("ADDON_LOADED")
+    loadState()
+    return
+  end
+  self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+  C_Timer.After(LOGIN_SETTLE, function() C_Timer.NewTicker(TICK, tick) end)
 end)
